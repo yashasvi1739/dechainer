@@ -75,8 +75,6 @@ import io.github.warleysr.dechainer.models.SuspensionReason
 import io.github.warleysr.dechainer.data.PlayStoreRatingFetcher
 import io.github.warleysr.dechainer.data.ScreenBlockerRepository
 import io.github.warleysr.dechainer.data.UsageWarningSettings
-import io.github.warleysr.dechainer.data.BlockedWordsSettings
-import io.github.warleysr.dechainer.data.BlockedWordsSuspensionTracker
 import io.github.warleysr.dechainer.data.VisualBlockingSettings
 import io.github.warleysr.dechainer.data.VisualBlockingSuspensionTracker
 import io.github.warleysr.dechainer.models.AppGroup
@@ -101,9 +99,7 @@ import io.github.warleysr.dechainer.utils.BlockedWordMatcher
 import io.github.warleysr.dechainer.utils.EmbeddedBrowserDetector
 import io.github.warleysr.dechainer.utils.NsfwContentDetector
 import io.github.warleysr.dechainer.utils.NsfwScanWindows
-import androidx.annotation.RequiresApi
 import io.github.warleysr.dechainer.utils.ScreenRuleMatcher
-import io.github.warleysr.dechainer.utils.SecureScreenOverlay
 import io.github.warleysr.dechainer.utils.WindowHierarchyTracker
 import org.jsoup.HttpStatusException
 import kotlinx.coroutines.CoroutineScope
@@ -113,9 +109,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlin.coroutines.resume
 import timber.log.Timber
 import java.util.concurrent.Executors
 import kotlin.math.max
@@ -198,16 +192,9 @@ class DechainerAccessibilityService : AccessibilityService() {
     private var nsfwSuspendBlockCount: Int = VisualBlockingSettings.DEFAULT_SUSPEND_BLOCK_COUNT
     private var nsfwSuspendWindowMinutes: Int = VisualBlockingSettings.DEFAULT_SUSPEND_WINDOW_MINUTES
     private var nsfwSuspendDurationMinutes: Int = VisualBlockingSettings.DEFAULT_SUSPEND_DURATION_MINUTES
-    private var nsfwDisallowScreenshots: Boolean = false
 
     // Sliding-window block counter + persisted deadlines of the timed suspensions above.
     private lateinit var nsfwSuspensionTracker: VisualBlockingSuspensionTracker
-
-    private var blockedWordsSuspendEnabled: Boolean = false
-    private var blockedWordsSuspendBlockCount: Int = BlockedWordsSettings.DEFAULT_SUSPEND_BLOCK_COUNT
-    private var blockedWordsSuspendWindowMinutes: Int = BlockedWordsSettings.DEFAULT_SUSPEND_WINDOW_MINUTES
-    private var blockedWordsSuspendDurationMinutes: Int = BlockedWordsSettings.DEFAULT_SUSPEND_DURATION_MINUTES
-    private lateinit var blockedWordsSuspensionTracker: BlockedWordsSuspensionTracker
 
     private var usageWarningEnabled: Boolean = UsageWarningSettings.DEFAULT_ENABLED
     private var usageWarningStages: List<UsageAlertStage> = emptyList()
@@ -221,7 +208,6 @@ class DechainerAccessibilityService : AccessibilityService() {
     // Pending "lift the suspension" callbacks, keyed by package so a new suspension of the same
     // app replaces the previous timer instead of racing it.
     private val nsfwSuspensionReleases = HashMap<String, Runnable>()
-    private val blockedWordsSuspensionReleases = HashMap<String, Runnable>()
 
     // Same idea for the impulse block, which suspends its whole app list as one unit.
     private var impulseReleaseRunnable: Runnable? = null
@@ -334,7 +320,6 @@ class DechainerAccessibilityService : AccessibilityService() {
                     lastForegroundPackage = currentPackage
                     stopTrackingAndSave(screenOff = true)
                     currentPackage = null
-                    syncVisualBlockingScreenshotRestriction()
                     windowHierarchyTracker.reset()
                     activeWordBlockTracker.reset()
                     evaluateBackgroundMedia()
@@ -353,7 +338,6 @@ class DechainerAccessibilityService : AccessibilityService() {
                             persistUsageDelta(delta)
                         }
                         startTracking(it)
-                        syncVisualBlockingScreenshotRestriction()
                         evaluateBackgroundMedia()
                     }
                 }
@@ -493,10 +477,6 @@ class DechainerAccessibilityService : AccessibilityService() {
             VisualBlockingSettings.KEY_SUSPEND_DURATION_MINUTES,
             VisualBlockingSettings.DEFAULT_SUSPEND_DURATION_MINUTES
         )
-        nsfwDisallowScreenshots = visualBlockingPrefs.getBoolean(
-            VisualBlockingSettings.KEY_DISALLOW_SCREENSHOTS, false
-        )
-        syncVisualBlockingScreenshotRestriction()
     }
 
     private fun updateUsageWarningSettings() {
@@ -514,26 +494,11 @@ class DechainerAccessibilityService : AccessibilityService() {
     }
 
     private fun updateForbiddenPatterns() {
-        val words = blockedWordsPrefs.getStringSet(BlockedWordsSettings.KEY_WORDS, emptySet()) ?: emptySet()
+        val words = blockedWordsPrefs.getStringSet("blocked_words", emptySet()) ?: emptySet()
         forbiddenPatterns = words.associateWith { word ->
             BlockedWordMatcher.buildRegex(word)
         }
-        targetPackages = blockedWordsPrefs.getStringSet(BlockedWordsSettings.KEY_TARGET_PACKAGES, emptySet()) ?: emptySet()
-        blockedWordsSuspendEnabled = blockedWordsPrefs.getBoolean(
-            BlockedWordsSettings.KEY_SUSPEND_ENABLED, false
-        )
-        blockedWordsSuspendBlockCount = blockedWordsPrefs.getInt(
-            BlockedWordsSettings.KEY_SUSPEND_BLOCK_COUNT,
-            BlockedWordsSettings.DEFAULT_SUSPEND_BLOCK_COUNT
-        )
-        blockedWordsSuspendWindowMinutes = blockedWordsPrefs.getInt(
-            BlockedWordsSettings.KEY_SUSPEND_WINDOW_MINUTES,
-            BlockedWordsSettings.DEFAULT_SUSPEND_WINDOW_MINUTES
-        )
-        blockedWordsSuspendDurationMinutes = blockedWordsPrefs.getInt(
-            BlockedWordsSettings.KEY_SUSPEND_DURATION_MINUTES,
-            BlockedWordsSettings.DEFAULT_SUSPEND_DURATION_MINUTES
-        )
+        targetPackages = blockedWordsPrefs.getStringSet("target_packages", emptySet()) ?: emptySet()
     }
 
     private fun updateScreenBlockRules() {
@@ -569,7 +534,6 @@ class DechainerAccessibilityService : AccessibilityService() {
     }
 
     private val nightLightOverlay by lazy { NightLightOverlay(this) }
-    private val secureScreenOverlay by lazy { SecureScreenOverlay(this) }
 
     private var colorFilterForegroundPackage: String? = null
     private var colorFilterAppliedModes: Set<ColorFilterMode> = emptySet()
@@ -643,8 +607,6 @@ class DechainerAccessibilityService : AccessibilityService() {
         private const val NSFW_DIAG_MAX_NODES = 40
         private const val KEY_ACCESSIBILITY_ADDED_DISALLOW_INSTALL_APPS =
             "accessibility_added_disallow_install_apps"
-        private const val KEY_VISUAL_BLOCKING_APPLIED_DISALLOW_SCREENSHOTS =
-            "visual_blocking_applied_disallow_screenshots"
 
         var isRunning by mutableStateOf(false)
             private set
@@ -834,9 +796,9 @@ class DechainerAccessibilityService : AccessibilityService() {
                 .ifEmpty { AccessibilityBootProtection.getControlledPackages(app) }
             suspendPackages(app, packages.toTypedArray(), reason = SuspensionReason.ACCESSIBILITY_DISABLED)
 
-            val dpm = app.getSystemService(DevicePolicyManager::class.java)
-            val admin = ComponentName(app, DechainerDeviceAdminReceiver::class.java)
-            if (dpm != null && dpm.isDeviceOwnerApp(app.packageName)) {
+            if (DeviceAdmin.hasDeviceOwnerPrivileges()) {
+                val dpm = DeviceAdmin.policyManager
+                val admin = DeviceAdmin.component
                 val alreadyRestricted = dpm.getUserRestrictions(admin)
                     .getBoolean(UserManager.DISALLOW_INSTALL_APPS)
                 if (!alreadyRestricted) {
@@ -857,9 +819,9 @@ class DechainerAccessibilityService : AccessibilityService() {
             reason: SuspensionReason? = null,
             details: String? = null
         ) {
-            val dpm = context.getSystemService(DevicePolicyManager::class.java) ?: return
-            val admin = ComponentName(context, DechainerDeviceAdminReceiver::class.java)
-            if (!dpm.isAdminActive(admin)) return
+            if (!DeviceAdmin.hasDeviceOwnerPrivileges()) return
+            val dpm = DeviceAdmin.policyManager
+            val admin = DeviceAdmin.component
 
             val eligiblePackages = packages.filter { pkg ->
                 if (suspend) {
@@ -926,7 +888,7 @@ class DechainerAccessibilityService : AccessibilityService() {
             StatsRepository.setLiveUsageDate(applicationContext, lastCheckDate)
         }
         checkDateReset()
-        blockedWordsPrefs = getSharedPreferences(BlockedWordsSettings.PREFS_NAME, MODE_PRIVATE)
+        blockedWordsPrefs = getSharedPreferences("blocked_words_prefs", MODE_PRIVATE)
         activityBlockerPrefs = getSharedPreferences(ScreenBlockerRepository.PREFS_NAME, MODE_PRIVATE)
         securityPrefs = getSharedPreferences("security_prefs", MODE_PRIVATE)
         ratingPrefs = getSharedPreferences("app_ratings", MODE_PRIVATE)
@@ -935,7 +897,6 @@ class DechainerAccessibilityService : AccessibilityService() {
         colorFilterPrefs = getSharedPreferences(ColorFilterSettings.PREFS_NAME, MODE_PRIVATE)
         ColorFilterSettings.migrate(colorFilterPrefs)
         nsfwSuspensionTracker = VisualBlockingSuspensionTracker(applicationContext)
-        blockedWordsSuspensionTracker = BlockedWordsSuspensionTracker(applicationContext)
 
         limitPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
         weeklyLimitPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
@@ -972,10 +933,8 @@ class DechainerAccessibilityService : AccessibilityService() {
         suspendPackages(blockedPackages, false)
 
         // Must run after the un-suspend above, which would otherwise release a package that is
-        // still serving a visual-blocking suspension, a blocked-words suspension, an impulse block
-        // or a focus period.
+        // still serving a visual-blocking suspension, an impulse block or a focus period.
         restoreNsfwSuspensions()
-        restoreBlockedWordsSuspensions()
         syncImpulseSuspension()
         FocusMode.sync(applicationContext)
         enforceNonCompliantBrowsers()
@@ -985,20 +944,15 @@ class DechainerAccessibilityService : AccessibilityService() {
             AccessibilityKeepAliveService.start(this)
         }
 
-        val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        val admin = ComponentName(this, DechainerDeviceAdminReceiver::class.java)
         if (securityPrefs.getBoolean(KEY_ACCESSIBILITY_ADDED_DISALLOW_INSTALL_APPS, false)) {
             securityPrefs.edit { remove(KEY_ACCESSIBILITY_ADDED_DISALLOW_INSTALL_APPS) }
-            if (dpm.isDeviceOwnerApp(packageName) &&
+            if (DeviceAdmin.hasDeviceOwnerPrivileges() &&
                 !PermanentRestrictionsManager.isDpcPermanent(this, UserManager.DISALLOW_INSTALL_APPS)
             ) {
-                dpm.clearUserRestriction(admin, UserManager.DISALLOW_INSTALL_APPS)
-            }
-        }
-        if (securityPrefs.getBoolean(KEY_VISUAL_BLOCKING_APPLIED_DISALLOW_SCREENSHOTS, false)) {
-            securityPrefs.edit { remove(KEY_VISUAL_BLOCKING_APPLIED_DISALLOW_SCREENSHOTS) }
-            if (dpm.isDeviceOwnerApp(packageName)) {
-                runCatching { dpm.setScreenCaptureDisabled(admin, false) }
+                DeviceAdmin.policyManager.clearUserRestriction(
+                    DeviceAdmin.component,
+                    UserManager.DISALLOW_INSTALL_APPS
+                )
             }
         }
         ApkUpdateInstaller.restoreUnknownSourcesRestrictionsIfIdle(applicationContext)
@@ -1096,13 +1050,9 @@ class DechainerAccessibilityService : AccessibilityService() {
         impulseReleaseRunnable = null
         // Drop the pending release timers: with the service gone the block below re-suspends the
         // controlled packages on purpose, and a stale timer firing afterwards would undo that.
-        // The deadlines stay persisted, so restoreNsfwSuspensions() and restoreBlockedWordsSuspensions()
-        // pick them up on reconnect.
+        // The deadlines stay persisted, so restoreNsfwSuspensions() picks them up on reconnect.
         nsfwSuspensionReleases.values.forEach { handler.removeCallbacks(it) }
         nsfwSuspensionReleases.clear()
-        blockedWordsSuspensionReleases.values.forEach { handler.removeCallbacks(it) }
-        blockedWordsSuspensionReleases.clear()
-        restoreVisualBlockingScreenshotRestriction()
         stopTrackingAndSave()
         synchronized(usageLock) {
             val delta = usageTracker.clear(SystemClock.elapsedRealtime()) { pkg ->
@@ -1160,7 +1110,6 @@ class DechainerAccessibilityService : AccessibilityService() {
                 if (className != null && className.startsWith(packageName)) {
                     stopTrackingAndSave()
                     currentPackage = null
-                    syncVisualBlockingScreenshotRestriction()
                     windowHierarchyTracker.reset()
                     activeWordBlockTracker.reset()
                     syncBackgroundMediaMonitor()
@@ -1328,7 +1277,6 @@ class DechainerAccessibilityService : AccessibilityService() {
         if (nsfwEnabled && newPackage in nsfwTargetPackages) {
             warmUpNsfwDetector()
         }
-        syncVisualBlockingScreenshotRestriction()
     }
 
     /**
@@ -1532,11 +1480,7 @@ class DechainerAccessibilityService : AccessibilityService() {
         return sb.toString().trim().takeIf { it.isNotBlank() }
     }
 
-    private fun showBlockedActivity(
-        forbiddenWord: String,
-        blockedPackage: String? = null,
-        suspendedMinutes: Int = 0
-    ) {
+    private fun showBlockedActivity(forbiddenWord: String, blockedPackage: String? = null) {
         val pkg = blockedPackage ?: currentPackage ?: packageName
         StatsRepository.recordBlockEvent(
             applicationContext,
@@ -1551,7 +1495,6 @@ class DechainerAccessibilityService : AccessibilityService() {
                 ).apply {
                     flags = FLAG_ACTIVITY_NEW_TASK
                     putExtra("word", forbiddenWord)
-                    putExtra(BlockedWordActivity.EXTRA_SUSPENDED_MINUTES, suspendedMinutes)
                 }
                 startActivity(intent)
             }
@@ -1710,11 +1653,6 @@ class DechainerAccessibilityService : AccessibilityService() {
             }
             if (plan.crops.isEmpty()) {
                 finishNsfwScan(plan.rescan)
-                return@launch
-            }
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && secureScreenOverlay.isShowing) {
-                scanWindowsWithTakeScreenshotOfWindow(plan.crops, plan.rescan)
                 return@launch
             }
 
@@ -2100,9 +2038,7 @@ class DechainerAccessibilityService : AccessibilityService() {
         val release = Runnable {
             nsfwSuspensionReleases.remove(pkg)
             nsfwSuspensionTracker.endSuspension(pkg)
-            if (!isHeldByOtherBlock(pkg) && !isServingBlockedWordsSuspension(pkg)) {
-                suspendPackage(pkg, suspend = false)
-            }
+            if (!isHeldByOtherBlock(pkg)) suspendPackage(pkg, suspend = false)
             Timber.d("NSFW scan: suspension of $pkg lifted")
         }
         nsfwSuspensionReleases[pkg] = release
@@ -2130,153 +2066,11 @@ class DechainerAccessibilityService : AccessibilityService() {
     private fun restoreNsfwSuspensions() {
         val restore = nsfwSuspensionTracker.restore()
         restore.expired.forEach { pkg ->
-            if (!isHeldByOtherBlock(pkg) && !blockedWordsSuspensionTracker.isSuspended(pkg)) {
-                suspendPackage(pkg, suspend = false)
-            }
+            if (!isHeldByOtherBlock(pkg)) suspendPackage(pkg, suspend = false)
         }
         restore.reapply.forEach { (pkg, until) ->
             suspendPackage(pkg, reason = SuspensionReason.VISUAL_BLOCKING)
             scheduleNsfwSuspensionRelease(pkg, until)
-        }
-    }
-
-    private fun scheduleBlockedWordsSuspensionRelease(pkg: String, until: Long) {
-        blockedWordsSuspensionReleases.remove(pkg)?.let { handler.removeCallbacks(it) }
-
-        val release = Runnable {
-            blockedWordsSuspensionReleases.remove(pkg)
-            blockedWordsSuspensionTracker.endSuspension(pkg)
-            if (!isHeldByOtherBlock(pkg) && !isServingNsfwSuspension(pkg)) {
-                suspendPackage(pkg, suspend = false)
-            }
-            Timber.d("Active word block: suspension of $pkg lifted")
-        }
-        blockedWordsSuspensionReleases[pkg] = release
-        handler.postDelayed(release, (until - System.currentTimeMillis()).coerceAtLeast(0L))
-    }
-
-    private fun isServingBlockedWordsSuspension(pkg: String): Boolean {
-        if (blockedWordsSuspensionTracker.isStillSuspended(pkg) { DeviceAdmin.isPackageSuspended(pkg, ifUnreadable = true) }) {
-            return true
-        }
-        blockedWordsSuspensionReleases.remove(pkg)?.let { handler.removeCallbacks(it) }
-        return false
-    }
-
-    private fun restoreBlockedWordsSuspensions() {
-        val restore = blockedWordsSuspensionTracker.restore()
-        restore.expired.forEach { pkg ->
-            if (!isHeldByOtherBlock(pkg) && !nsfwSuspensionTracker.isSuspended(pkg)) {
-                suspendPackage(pkg, suspend = false)
-            }
-        }
-        restore.reapply.forEach { (pkg, until) ->
-            suspendPackage(pkg, reason = SuspensionReason.BLOCKED_WORDS)
-            scheduleBlockedWordsSuspensionRelease(pkg, until)
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private suspend fun scanWindowsWithTakeScreenshotOfWindow(
-        crops: List<NsfwScanWindows.Crop>,
-        rescan: Boolean
-    ) {
-        try {
-            val byWindow = linkedMapOf<Int, MutableList<NsfwScanWindows.Crop>>()
-            for (crop in crops) {
-                val wid = crop.windowId ?: continue
-                byWindow.getOrPut(wid) { mutableListOf() }.add(crop)
-            }
-            if (byWindow.isEmpty()) return
-
-            var hit: Pair<String, VisualBlockingTrigger>? = null
-            for ((windowId, windowCrops) in byWindow) {
-                val bitmap = captureWindowBitmap(windowId) ?: continue
-                val localCrops = windowCrops.map { it.copy(rect = it.toWindowLocalRect()) }
-                hit = withContext(nsfwDispatcher) {
-                    try {
-                        firstHit(bitmap, localCrops)
-                    } finally {
-                        bitmap.recycle()
-                    }
-                }
-                if (hit != null) break
-            }
-
-            val nowMs = SystemClock.elapsedRealtime()
-            if (hit != null) {
-                onNsfwHit(hit.first, hit.second, nowMs)
-            } else if (nowMs - pendingNsfwViolationTimestamp > NSFW_PENDING_RESET_MS) {
-                pendingNsfwViolationPkg = null
-            }
-        } catch (e: Exception) {
-            Timber.e(e, "NSFW window scan failed")
-        } finally {
-            finishNsfwScan(rescan)
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
-    private suspend fun captureWindowBitmap(windowId: Int): Bitmap? =
-        suspendCancellableCoroutine { cont ->
-            try {
-                takeScreenshotOfWindow(windowId, nsfwExecutor, object : TakeScreenshotCallback {
-                    override fun onSuccess(result: ScreenshotResult) {
-                        val hardwareBitmap = Bitmap.wrapHardwareBuffer(result.hardwareBuffer, result.colorSpace)
-                        result.hardwareBuffer.close()
-                        if (hardwareBitmap == null) {
-                            Timber.w("NSFW scan: failed to wrap window screenshot hardware buffer (windowId=$windowId)")
-                            if (cont.isActive) cont.resume(null)
-                            return
-                        }
-                        val copy = try {
-                            hardwareBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                        } catch (e: Exception) {
-                            Timber.w(e, "NSFW scan: failed to copy window screenshot (windowId=$windowId)")
-                            null
-                        } finally {
-                            hardwareBitmap.recycle()
-                        }
-                        if (cont.isActive) cont.resume(copy)
-                    }
-
-                    override fun onFailure(errorCode: Int) {
-                        Timber.w("NSFW scan: takeScreenshotOfWindow failed (windowId=$windowId, errorCode=$errorCode)")
-                        if (cont.isActive) cont.resume(null)
-                    }
-                })
-            } catch (e: Exception) {
-                Timber.e(e, "NSFW scan: takeScreenshotOfWindow threw (windowId=$windowId)")
-                if (cont.isActive) cont.resume(null)
-            }
-        }
-
-    private fun syncVisualBlockingScreenshotRestriction() {
-        val shouldShow = VisualBlockingSettings.isDisallowScreenshotsSupported() &&
-            nsfwEnabled &&
-            nsfwDisallowScreenshots &&
-            currentPackage != null &&
-            currentPackage in nsfwTargetPackages
-
-        val apply = {
-            if (shouldShow) {
-                secureScreenOverlay.show()
-            } else {
-                secureScreenOverlay.hide()
-            }
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            apply()
-        } else {
-            handler.post(apply)
-        }
-    }
-
-    private fun restoreVisualBlockingScreenshotRestriction() {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            secureScreenOverlay.hide()
-        } else {
-            handler.post { secureScreenOverlay.hide() }
         }
     }
 
@@ -2336,14 +2130,9 @@ class DechainerAccessibilityService : AccessibilityService() {
         val suspended = SecurityManager.getActiveImpulseSuspension(ctx)
         if (suspended.isEmpty()) return
 
-        // A package can be serving a visual-blocking suspension, a blocked-words suspension,
-        // or a focus period at the same time; releasing it here would cut that one short, so
-        // those are left alone for their own timer to lift.
-        val releasable = suspended.filterNot {
-            nsfwSuspensionTracker.isSuspended(it) ||
-                blockedWordsSuspensionTracker.isSuspended(it) ||
-                FocusMode.isHolding(ctx, it)
-        }
+        // A package can be serving a visual-blocking suspension or a focus period at the same time;
+        // releasing it here would cut that one short, so those are left alone for their own timer to lift.
+        val releasable = suspended.filterNot { nsfwSuspensionTracker.isSuspended(it) || FocusMode.isHolding(ctx, it) }
         if (releasable.isNotEmpty()) suspendPackages(releasable.toTypedArray(), false)
 
         SecurityManager.clearActiveImpulseSuspension(ctx)
@@ -2430,7 +2219,6 @@ class DechainerAccessibilityService : AccessibilityService() {
     private fun pulseSuspension(pkg: String) {
         if (isHeldByOtherBlock(pkg) ||
             isServingNsfwSuspension(pkg) ||
-            isServingBlockedWordsSuspension(pkg) ||
             AppRepository.isManuallySuspended(pkg)
         ) {
             return
@@ -2754,26 +2542,7 @@ class DechainerAccessibilityService : AccessibilityService() {
     }
 
     private fun executeActiveWordBlocking(pkg: String, forbiddenWord: String) {
-        if (isServingBlockedWordsSuspension(pkg)) {
-            Timber.d("Active word block: $pkg is already suspended, block ignored")
-            return
-        }
-
-        val dpm = applicationContext.getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
-        if (dpm.isDeviceOwnerApp(packageName)) {
-            if (blockedWordsSuspendEnabled) {
-                val shouldSuspend = blockedWordsSuspensionTracker.registerBlock(
-                    pkg, blockedWordsSuspendBlockCount, blockedWordsSuspendWindowMinutes
-                )
-                if (shouldSuspend) {
-                    val until = blockedWordsSuspensionTracker.startSuspension(pkg, blockedWordsSuspendDurationMinutes)
-                    suspendPackage(pkg, reason = SuspensionReason.BLOCKED_WORDS)
-                    scheduleBlockedWordsSuspensionRelease(pkg, until)
-                    Timber.d("Active word block: $pkg suspended for $blockedWordsSuspendDurationMinutes min (until $until)")
-                    showBlockedActivity(forbiddenWord, pkg, suspendedMinutes = blockedWordsSuspendDurationMinutes)
-                    return
-                }
-            }
+        if (DeviceAdmin.hasDeviceOwnerPrivileges()) {
             pulseSuspension(pkg)
         } else {
             performGlobalAction(GLOBAL_ACTION_HOME)
