@@ -31,7 +31,11 @@ object DeviceOwnerRepository {
     private val packageName = context.packageName
     private val serviceComponent = "$packageName/.DechainerAccessibilityService"
 
-    fun isDeviceOwner(): Boolean = dpm.isDeviceOwnerApp(packageName)
+    fun isDeviceOwner(): Boolean = DeviceAdmin.hasDeviceOwnerPrivileges()
+
+    fun isDhizukuAvailable(): Boolean = DeviceAdmin.isDhizukuAvailable()
+
+    fun isUsingDhizuku(): Boolean = DeviceAdmin.isUsingDhizuku()
 
     fun isShizukuInstalled(): Boolean {
         return try {
@@ -236,8 +240,13 @@ object DeviceOwnerRepository {
 
     /** Removes device-owner status, or requests it via Shizuku with setup bypass — returns the command output. */
     fun processDeviceOwnerPrivileges(remove: Boolean = false): String {
-        if (remove && dpm.isAdminActive(adminName)) {
-            dpm.clearDeviceOwnerApp(packageName)
+        if (remove) {
+            if (DeviceAdmin.isUsingDhizuku()) {
+                return "Déchaîner is using Dhizuku. To remove privileges, revoke Déchaîner inside the Dhizuku app."
+            }
+            if (DeviceAdmin.isNativeDeviceOwner && dpm.isAdminActive(adminName)) {
+                dpm.clearDeviceOwnerApp(packageName)
+            }
             return ""
         }
 
