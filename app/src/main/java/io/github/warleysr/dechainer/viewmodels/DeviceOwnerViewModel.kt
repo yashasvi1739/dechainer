@@ -7,6 +7,8 @@ import android.os.Bundle
 import androidx.compose.runtime.mutableStateOf
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.rosan.dhizuku.api.Dhizuku
+import com.rosan.dhizuku.api.DhizukuRequestPermissionListener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -23,6 +25,7 @@ class DeviceOwnerViewModel : ViewModel() {
         Shizuku.pingBinder() && DeviceOwnerRepository.checkShizukuPermission()
     )
     private var isDeviceOwner = mutableStateOf(DeviceOwnerRepository.isDeviceOwner())
+    private var dhizukuAvailable = mutableStateOf(DeviceOwnerRepository.isDhizukuAvailable())
 
     private val requestResultPermissionListener =
         OnRequestPermissionResultListener { requestCode: Int, grantResult: Int ->
@@ -40,6 +43,27 @@ class DeviceOwnerViewModel : ViewModel() {
     fun isShizukuPermissionGranted() = shizukuPermission.value
 
     fun isDeviceOwner() = isDeviceOwner.value
+
+    fun isDhizukuAvailable() = dhizukuAvailable.value
+
+    fun isUsingDhizuku() = DeviceOwnerRepository.isUsingDhizuku()
+
+    fun refreshDhizukuState() {
+        dhizukuAvailable.value = DeviceOwnerRepository.isDhizukuAvailable()
+        isDeviceOwner.value = DeviceOwnerRepository.isDeviceOwner()
+    }
+
+    fun requestDhizukuPermission() {
+        runCatching {
+            Dhizuku.requestPermission(object : DhizukuRequestPermissionListener() {
+                override fun onRequestPermission(grantResult: Int) {
+                    viewModelScope.launch(Dispatchers.Main) {
+                        isDeviceOwner.value = DeviceOwnerRepository.isDeviceOwner()
+                    }
+                }
+            })
+        }
+    }
 
     fun isShizukuInstalled() = DeviceOwnerRepository.isShizukuInstalled()
 
