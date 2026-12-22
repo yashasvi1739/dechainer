@@ -16,6 +16,7 @@ litert = "2.2.0"
 hiddenapibypass = "4.3"
 materialIconsExtended = "1.7.8"
 shizuku = "13.1.5"
+dhizuku = "2.6.0"
 timber = "5.0.1"
 robolectric = "4.16.1"
 kotest = "5.9.1"
@@ -49,6 +50,7 @@ litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
 hiddenapibypass = { module = "org.lsposed.hiddenapibypass:hiddenapibypass", version.ref = "hiddenapibypass" }
 shizuku-api = { module = "dev.rikka.shizuku:api", version.ref = "shizuku" }
 shizuku-provider = { module = "dev.rikka.shizuku:provider", version.ref = "shizuku" }
+dhizuku-api = { module = "io.github.iamr0s:Dhizuku-API", version.ref = "dhizuku" }
 timber = { module = "com.jakewharton.timber:timber", version.ref = "timber" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
 kotest-assertions-core = { module = "io.kotest:kotest-assertions-core", version.ref = "kotest" }
