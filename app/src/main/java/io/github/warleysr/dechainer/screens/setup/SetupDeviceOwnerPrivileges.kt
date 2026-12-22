@@ -31,6 +31,8 @@ fun SetupDeviceOwnerPrivileges(viewModel: DeviceOwnerViewModel = viewModel()) {
 
     LaunchedEffect(Unit) {
         while (true) {
+            viewModel.refreshDhizukuState()
+
             if (!shizukuInstalled)
                 shizukuInstalled = viewModel.isShizukuInstalled()
 
@@ -53,10 +55,17 @@ fun SetupDeviceOwnerPrivileges(viewModel: DeviceOwnerViewModel = viewModel()) {
                 }
                 DeviceOwnerRemoveContent(
                     onRemoveAction = {
-                        recoveryGate.run { viewModel.processDeviceOwnerPrivileges(remove = true) }
+                        recoveryGate.run {
+                            viewModel.processDeviceOwnerPrivileges(remove = true) { output ->
+                                if (output.isNotBlank()) {
+                                    commandResult = output
+                                }
+                            }
+                        }
                     }
                 )
             }
+            viewModel.isDhizukuAvailable() -> DhizukuGrantCard(viewModel)
             !shizukuInstalled -> ShizukuNotInstalledCard(viewModel)
             !shizukuRunning -> ShizukuNotRunningCard(viewModel)
             !viewModel.isShizukuPermissionGranted() -> ShizukuNoPermissionCard()
@@ -75,6 +84,16 @@ fun SetupDeviceOwnerPrivileges(viewModel: DeviceOwnerViewModel = viewModel()) {
     }
 
     RecoveryGateDialog(recoveryGate)
+}
+
+@Composable
+private fun DhizukuGrantCard(viewModel: DeviceOwnerViewModel) {
+    SetupStepCard(
+        text = "Dhizuku is active on this device. Grant Déchaîner permission to share Device Owner privileges via Dhizuku.",
+        buttonText = "Grant via Dhizuku",
+        buttonIcon = Icons.Outlined.AdminPanelSettings,
+        onClick = { viewModel.requestDhizukuPermission() }
+    )
 }
 
 @Composable
